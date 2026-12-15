@@ -769,15 +769,11 @@ async def _run_task(
                     task_cancel.close(
                         ended_in_error=result is not None and result.status == "error"
                     )
-                    # published before the TaskSource is notified, so a run
-                    # cancellation landing there still ends a fed record with
-                    # it (its handle's result()); an ordinary record keeps the
-                    # run's existing return on cancellation
-                    if (
-                        result is not None
-                        and options.record is not None
-                        and options.record.channel is not None
-                    ):
+                    # published before the TaskSource is notified and the task
+                    # group exits, so a run cancellation raised from either
+                    # still ends the record with this log: the run returns it,
+                    # and it is a fed task's handle's result()
+                    if result is not None and options.record is not None:
                         options.record.log = result
                     if abandoned:
                         run_returned = True

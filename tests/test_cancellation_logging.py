@@ -20,7 +20,8 @@ import anyio.lowlevel
 import pytest
 from test_helpers.utils import skip_if_trio
 
-from inspect_ai import Task, eval, eval_async
+from inspect_ai import Task, eval, eval_async, eval_retry_async, eval_set, task
+from inspect_ai._util.background import background_task_group
 from inspect_ai._util.error import is_cancellation_message
 from inspect_ai.dataset import Sample
 from inspect_ai.event import ErrorEvent
@@ -1025,3 +1026,187 @@ async def test_context_chained_cancel_is_not_unattributed(tmp_path: Path):
     (sample,) = log.samples
     assert sample.error is None
     assert sample.scores
+
+
+# --- a cancelled run returns its tasks' logs ----------------------------------
+
+_CANCEL_ON_RETRY_FLAG = "INSPECT_TEST_CANCEL_ON_RETRY_FLAG"
+
+
+def _cancel_run() -> None:
+    """Cancel the running eval the way a Ctrl-C reaches it on asyncio.
+
+    `asyncio.run()` cancels the main task, which is waiting in the exit of
+    `eval_async()`'s task group, and anyio then cancels that group's scope.
+    """
+    task_group = background_task_group()
+    assert task_group is not None
+    task_group.cancel_scope.cancel()
+
+
+@solver
+def cancel_run_solver(running: list[int], cancel_when: int = 1):
+    """Cancel the run once `cancel_when` samples are running, then wait."""
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        running.append(1)
+        if len(running) == cancel_when:
+            _cancel_run()
+        await anyio.sleep_forever()
+        return state
+
+    return solve
+
+
+@solver
+def fail_then_cancel_run_solver():
+    """Fail the first time and cancel the run the next.
+
+    A flag file keeps the count, because `eval_retry()` loads the task again.
+    """
+
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        flag = Path(os.environ[_CANCEL_ON_RETRY_FLAG])
+        if not flag.exists():
+            flag.touch()
+            raise RuntimeError("fail so there is something to retry")
+        _cancel_run()
+        await anyio.sleep_forever()
+        return state
+
+    return solve
+
+
+@task
+def cancelled_on_retry_task() -> Task:
+    return Task(
+        dataset=_make_samples(1),
+        solver=fail_then_cancel_run_solver(),
+        scorer=includes(),
+    )
+
+
+async def test_cancelled_eval_returns_its_cancelled_log(tmp_path: Path):
+    logs = await eval_async(
+        Task(
+            dataset=_make_samples(1),
+            solver=cancel_run_solver([]),
+            scorer=includes(),
+        ),
+        model="mockllm/model",
+        log_dir=str(tmp_path),
+        ctl_server=False,
+    )
+
+    (log_info,) = list_eval_logs(str(tmp_path))
+    written = await read_eval_log_async(log_info)
+    assert written.status == "cancelled"
+    assert [(log.eval.eval_id, log.status) for log in logs] == [
+        (written.eval.eval_id, "cancelled")
+    ]
+
+
+async def test_cancelled_eval_keeps_the_log_of_a_finished_task(tmp_path: Path):
+    # at max_tasks=1 the first task has finished when the second cancels the run
+    logs = await eval_async(
+        [
+            Task(dataset=_make_samples(1), name="finished"),
+            Task(
+                dataset=_make_samples(1),
+                solver=cancel_run_solver([]),
+                name="interrupted",
+            ),
+        ],
+        model="mockllm/model",
+        log_dir=str(tmp_path),
+        max_tasks=1,
+        ctl_server=False,
+    )
+
+    assert [(log.eval.task, log.status) for log in logs] == [
+        ("finished", "success"),
+        ("interrupted", "cancelled"),
+    ]
+
+
+async def test_cancelled_eval_returns_the_log_of_each_running_task(tmp_path: Path):
+    # the run is cancelled once a sample of each task is running
+    running: list[int] = []
+    logs = await eval_async(
+        [
+            Task(
+                dataset=_make_samples(1),
+                solver=cancel_run_solver(running, cancel_when=2),
+                name=name,
+            )
+            for name in ("first", "second")
+        ],
+        model="mockllm/model",
+        log_dir=str(tmp_path),
+        max_tasks=2,
+        ctl_server=False,
+    )
+
+    assert [(log.eval.task, log.status) for log in logs] == [
+        ("first", "cancelled"),
+        ("second", "cancelled"),
+    ]
+    assert len(list_eval_logs(str(tmp_path))) == 2
+
+
+async def test_cancelled_eval_retry_does_not_start_the_next_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    flag = tmp_path / "failed_once"
+    monkeypatch.setenv(_CANCEL_ON_RETRY_FLAG, str(flag))
+    log_dir = str(tmp_path / "logs")
+    failed: list[EvalLog] = []
+    for _ in range(2):
+        flag.unlink(missing_ok=True)
+        failed.extend(
+            await eval_async(
+                cancelled_on_retry_task(),
+                model="mockllm/model",
+                log_dir=log_dir,
+                ctl_server=False,
+            )
+        )
+    assert [log.status for log in failed] == ["error", "error"]
+
+    # the run is cancelled in the first retry
+    with pytest.raises(KeyboardInterrupt):
+        await eval_retry_async(failed, log_dir=log_dir, ctl_server=False)
+
+    # its log is the cancelled one, and the second retry wrote no log
+    statuses = sorted(
+        [
+            (await read_eval_log_async(info, header_only=True)).status
+            for info in list_eval_logs(log_dir)
+        ]
+    )
+    assert statuses == ["cancelled", "error", "error"]
+
+
+def test_eval_set_cancelled_in_a_retry_attempt_raises_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # the first attempt errors and the run is cancelled in the retry attempt,
+    # so the task's last log is the cancelled one, not the first attempt's
+    monkeypatch.setenv(_CANCEL_ON_RETRY_FLAG, str(tmp_path / "failed_once"))
+    log_dir = str(tmp_path / "logs")
+
+    with pytest.raises(KeyboardInterrupt):
+        eval_set(
+            cancelled_on_retry_task(),
+            log_dir=log_dir,
+            model="mockllm/model",
+            retry_attempts=1,
+            retry_wait=0.1,
+            display="none",
+        )
+
+    statuses = sorted(
+        read_eval_log(info.name, header_only=True).status
+        for info in list_eval_logs(log_dir)
+    )
+    assert statuses == ["cancelled", "error"]

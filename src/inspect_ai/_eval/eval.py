@@ -2225,6 +2225,13 @@ async def eval_retry_async(
             )
         )[0]
 
+        # a cancelled retry is the caller's interrupt, so don't go on to the
+        # next log: under asyncio eval_async() absorbed the Ctrl-C and returned
+        # the cancelled log, which leaves nothing for the check above to see
+        if retried_log.status == "cancelled":
+            await anyio.lowlevel.checkpoint_if_cancelled()
+            raise KeyboardInterrupt
+
         # add it to our results
         eval_logs.append(retried_log)
 
