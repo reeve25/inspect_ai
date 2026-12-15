@@ -771,9 +771,12 @@ async def _run_task(
                     )
                     # published before the TaskSource is notified and the task
                     # group exits, so a run cancellation raised from either
-                    # still ends the record with this log: the run returns it,
-                    # and it is a fed task's handle's result()
-                    if result is not None and options.record is not None:
+                    # still ends the record with it
+                    if (
+                        result is not None
+                        and options.record is not None
+                        and _kept_on_cancellation(options.record, result)
+                    ):
                         options.record.log = result
                     if abandoned:
                         run_returned = True
@@ -838,6 +841,17 @@ async def _next_tasks(task_source: TaskSource) -> list[Task] | None:
             "cancellation of the run caused."
         )
     return result
+
+
+def _kept_on_cancellation(record: TaskRecord, log: EvalLog) -> bool:
+    """Whether a record whose attempt the run's cancellation ends keeps ``log``.
+
+    A task fed through its handle keeps any log, as its handle's ``result()``.
+    Another task keeps only a ``cancelled`` one: ``eval_set()`` and
+    ``eval_retry()`` recognize an interrupt by a cancelled or missing log, so a
+    ``success`` or ``error`` log would hide it from them.
+    """
+    return record.channel is not None or log.status == "cancelled"
 
 
 def _clear_retry_pending(result: EvalLog, task_id: str) -> None:
@@ -1282,14 +1296,13 @@ async def dispatch_tasks(
                             run = await _run_task(options, task_cancel, task_scope)
                         await settle(run)
                     except BaseException:
-                        # a log a fed attempt wrote before the exception (a run
-                        # cancellation after its final write) is its handle's
-                        # result
-                        if (
-                            record.channel is not None
-                            and options.logger.finished_log is not None
+                        # a run cancellation after the attempt's final write
+                        # leaves the written log with the logger
+                        written_log = options.logger.finished_log
+                        if written_log is not None and _kept_on_cancellation(
+                            record, written_log
                         ):
-                            record.log = options.logger.finished_log
+                            record.log = written_log
                         with anyio.CancelScope(shield=True):
                             if not options.logger.finished:
                                 await options.logger.discard(

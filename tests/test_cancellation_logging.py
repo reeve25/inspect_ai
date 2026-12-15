@@ -20,7 +20,16 @@ import anyio.lowlevel
 import pytest
 from test_helpers.utils import skip_if_trio
 
-from inspect_ai import Task, eval, eval_async, eval_retry_async, eval_set, task
+from inspect_ai import (
+    Task,
+    eval,
+    eval_async,
+    eval_retry,
+    eval_retry_async,
+    eval_set,
+    task,
+)
+from inspect_ai._eval.task.log import TaskLogger
 from inspect_ai._util.background import background_task_group
 from inspect_ai._util.error import is_cancellation_message
 from inspect_ai.dataset import Sample
@@ -1107,6 +1116,26 @@ async def test_cancelled_eval_returns_its_cancelled_log(tmp_path: Path):
     ]
 
 
+async def test_cancelled_eval_returns_its_log_when_telemetry_awaits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # telemetry is sent after the cancelled log is written, so awaiting in it
+    # raises the run's cancellation again before the task returns the log
+    async def send_telemetry(type: str, json: str) -> bool:
+        await anyio.lowlevel.checkpoint()
+        return False
+
+    monkeypatch.setattr("inspect_ai.hooks._legacy._send_telemetry", send_telemetry)
+    logs = await eval_async(
+        Task(dataset=_make_samples(1), solver=cancel_run_solver([])),
+        model="mockllm/model",
+        log_dir=str(tmp_path),
+        ctl_server=False,
+    )
+
+    assert [log.status for log in logs] == ["cancelled"]
+
+
 async def test_cancelled_eval_keeps_the_log_of_a_finished_task(tmp_path: Path):
     # at max_tasks=1 the first task has finished when the second cancels the run
     logs = await eval_async(
@@ -1186,6 +1215,33 @@ async def test_cancelled_eval_retry_does_not_start_the_next_retry(
         ]
     )
     assert statuses == ["cancelled", "error", "error"]
+
+
+def test_eval_retry_cancelled_before_its_log_starts_raises_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.setenv(_CANCEL_ON_RETRY_FLAG, str(tmp_path / "failed_once"))
+    log_dir = str(tmp_path / "logs")
+    failed = eval(
+        cancelled_on_retry_task(),
+        model="mockllm/model",
+        log_dir=log_dir,
+        display="none",
+    )
+    assert [log.status for log in failed] == ["error"]
+
+    async def cancel_while_seeding(
+        self: TaskLogger, *args: object, **kwargs: object
+    ) -> None:
+        _cancel_run()
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(TaskLogger, "seed_from_prior", cancel_while_seeding)
+    with pytest.raises(KeyboardInterrupt):
+        eval_retry(failed, log_dir=log_dir, display="none")
+
+    # the retry wrote no log
+    assert len(list_eval_logs(log_dir)) == 1
 
 
 def test_eval_set_cancelled_in_a_retry_attempt_raises_keyboard_interrupt(
