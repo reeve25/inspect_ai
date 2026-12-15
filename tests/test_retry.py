@@ -222,6 +222,16 @@ def test_eval_retry_with_task_name():
     log = eval_retry(log)[0]
 
 
+def test_eval_retry_of_a_log_without_a_task_id():
+    log = eval(mytask())[0]
+    log.eval.task_id = ""
+
+    [retried] = eval_retry(log)
+
+    assert retried.status == "success"
+    assert retried.eval.task_id
+
+
 def test_eval_retry_keeps_logged_sandbox_override():
     log = eval(
         failing_task_deterministic([True]), sandbox="local", model="mockllm/model"

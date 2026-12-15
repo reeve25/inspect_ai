@@ -1972,7 +1972,9 @@ async def eval_retry_async(
         # based in order to do a retry (we don't have enough
         # context to reconstruct ephemeral Task instances)
         task: str | None
-        task_id = eval_log.eval.task_id
+        # a log read without a task id has "", for which the run would make a new
+        # id that _log_of_task() can't find
+        task_id = eval_log.eval.task_id or uuid()
         task_name = eval_log.eval.task_registry_name or eval_log.eval.task
         task_file = eval_log.eval.task_file
         if task_file:
