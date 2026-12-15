@@ -683,7 +683,7 @@ def test_keyboard_interrupt_during_run_finalization(backend: str):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-_TRIO_EVAL_RETRY_INTERRUPT_SCRIPT = """
+_EVAL_RETRY_INTERRUPT_SCRIPT = """
 import signal
 import tempfile
 
@@ -762,11 +762,12 @@ for display in ["rich", "plain", "log"]:
 """
 
 
-def test_keyboard_interrupt_under_trio_stops_eval_retry():
-    """Under trio, Ctrl-C during the first of two retries does not start the second."""
+@pytest.mark.parametrize("backend", ["asyncio", "trio"], ids=["on_asyncio", "on_trio"])
+def test_keyboard_interrupt_stops_eval_retry(backend: str):
+    """Ctrl-C during the first of two retries raises and does not start the second."""
     result = subprocess.run(
-        [sys.executable, "-I", "-c", _TRIO_EVAL_RETRY_INTERRUPT_SCRIPT],
-        env={**os.environ, "INSPECT_ASYNC_BACKEND": "trio"},
+        [sys.executable, "-I", "-c", _EVAL_RETRY_INTERRUPT_SCRIPT],
+        env={**os.environ, "INSPECT_ASYNC_BACKEND": backend},
         capture_output=True,
         text=True,
         timeout=180,
@@ -1174,10 +1175,10 @@ async def test_cancelled_eval_retry_does_not_start_the_next_retry(
     assert [log.status for log in failed] == ["error", "error"]
 
     # the run is cancelled in the first retry
-    with pytest.raises(KeyboardInterrupt):
-        await eval_retry_async(failed, log_dir=log_dir, ctl_server=False)
+    retried = await eval_retry_async(failed, log_dir=log_dir, ctl_server=False)
+    assert [log.status for log in retried] == ["cancelled"]
 
-    # its log is the cancelled one, and the second retry wrote no log
+    # the second retry wrote no log
     statuses = sorted(
         [
             (await read_eval_log_async(info, header_only=True)).status

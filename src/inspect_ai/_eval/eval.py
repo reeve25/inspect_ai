@@ -1596,6 +1596,12 @@ def eval_retry(
 
     result = task_display().run_task_app(with_async_fs(run_task_app))
 
+    # an interrupted retry raises, as in eval_set(). Not raised in
+    # eval_retry_async(), where it would stop the event loop of an application
+    # that cancelled the task running it
+    if any(log.status == "cancelled" for log in result):
+        raise KeyboardInterrupt
+
     # print scan status after the task display has exited so the
     # message lands AFTER the panel + `Log:` line. Matches `eval` /
     # `eval_set`'s trailing summary.
@@ -2225,21 +2231,20 @@ async def eval_retry_async(
             )
         )[0]
 
-        # a cancelled retry is the caller's interrupt, so don't go on to the
-        # next log: under asyncio eval_async() absorbed the Ctrl-C and returned
-        # the cancelled log, which leaves nothing for the check above to see
-        if retried_log.status == "cancelled":
-            await anyio.lowlevel.checkpoint_if_cancelled()
-            raise KeyboardInterrupt
-
         # add it to our results
         eval_logs.append(retried_log)
+
+        # the run was interrupted, so don't go on to the next log: under asyncio
+        # eval_async() absorbed the cancellation and returned the cancelled log,
+        # which leaves nothing for the check above to see
+        if retried_log.status == "cancelled":
+            break
 
     # Clean up recovered files only for retries that succeeded. On failure,
     # the recovered file serves as a safety net with samples that would
     # otherwise be lost.
     for idx, recovered_file in recovered_files.items():
-        if eval_logs[idx].status == "success":
+        if idx < len(eval_logs) and eval_logs[idx].status == "success":
             try:
                 filesystem(recovered_file).rm(recovered_file)
             except Exception:
