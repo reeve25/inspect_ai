@@ -1244,6 +1244,31 @@ def test_eval_retry_cancelled_before_its_log_starts_raises_keyboard_interrupt(
     assert len(list_eval_logs(log_dir)) == 1
 
 
+def test_eval_set_cancelled_after_its_last_log_is_written_raises_keyboard_interrupt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    # the run is cancelled in the cleanup that follows the log's final write
+    release_buffer_db = TaskLogger._release_buffer_db
+
+    async def cancel_then_release(self: TaskLogger, *, keep: bool) -> None:
+        _cancel_run()
+        await release_buffer_db(self, keep=keep)
+
+    monkeypatch.setattr(TaskLogger, "_release_buffer_db", cancel_then_release)
+    log_dir = str(tmp_path / "logs")
+    with pytest.raises(KeyboardInterrupt):
+        eval_set(
+            Task(dataset=_make_samples(1)),
+            log_dir=log_dir,
+            model="mockllm/model",
+            retry_attempts=0,
+            display="none",
+        )
+
+    (log_info,) = list_eval_logs(log_dir)
+    assert read_eval_log(log_info.name, header_only=True).status == "success"
+
+
 def test_eval_set_cancelled_in_a_retry_attempt_raises_keyboard_interrupt(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

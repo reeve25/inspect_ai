@@ -1622,6 +1622,14 @@ def eval_retry(
     return result
 
 
+def _log_of_task(task_id: str, logs: list[EvalLog]) -> EvalLog | None:
+    """The log of task ``task_id``, or ``None`` if the run returned none for it.
+
+    A run also returns the logs of tasks added to it with ``enqueue_task()``.
+    """
+    return next((log for log in logs if log.eval.task_id == task_id), None)
+
+
 def _requalify_sample_ids(
     task: str, sample_id: str | int | list[str] | list[int] | list[str | int] | None
 ) -> str | int | list[str] | list[int] | list[str | int] | None:
@@ -1870,9 +1878,8 @@ async def eval_retry_async(
         tamper_evident_store: URL of the tamper-evident store (`s3://bucket/prefix`), as `eval()` takes it. The log doesn't record it, so a retry is told again. Experimental: not yet a stable API; may change without notice.
 
     Returns:
-        List of EvalLog (one for each task). If the run is cancelled, no further
-        task is retried, so the list ends early, with the cancelled retry's log
-        if it has one.
+        List of EvalLog (one for each task, or fewer if a retry was cancelled:
+        the tasks after it are not retried)
     """
     # resolve into a list of eval logs
     if isinstance(tasks, EvalLogInfo):
@@ -2166,8 +2173,9 @@ async def eval_retry_async(
             else None
         )
 
-        # run the eval and add its log to our results
-        eval_logs.extend(
+        # run the eval
+        retried_log = _log_of_task(
+            task_id,
             await eval_async(
                 tasks=PreviousTask(
                     id=task_id,
@@ -2236,13 +2244,17 @@ async def eval_retry_async(
                 acp_server=acp_server,
                 ctl_server=ctl_server,
                 **dict(config),
-            )
+            ),
         )
 
-        # don't go on to the next log if the run was interrupted: under asyncio
-        # eval_async() absorbs the cancellation, so the check above doesn't see
-        # it. The retry then has a cancelled log, or none if none was started
-        if len(eval_logs) <= i or eval_logs[i].status == "cancelled":
+        # add it to our results
+        if retried_log is not None:
+            eval_logs.append(retried_log)
+
+        # a cancelled or missing log means the run was interrupted, so don't go
+        # on to the next one: under asyncio eval_async() absorbs the
+        # cancellation, and the check above doesn't see it
+        if retried_log is None or retried_log.status == "cancelled":
             break
 
     # Clean up recovered files only for retries that succeeded. On failure,

@@ -133,8 +133,9 @@ def test_eval_retryable_leaves_out_fed_task_logs(tmp_path: Path) -> None:
     assert [read_eval_log(log, header_only=True).eval.task for log in retryable] == [
         "creator"
     ]
+    # the retry adds the fed task again, whose log is not a retried one
     retried = eval_retry(retryable, log_dir=log_dir)
-    assert "creator" in [log.eval.task for log in retried]
+    assert [log.eval.task for log in retried] == ["creator"]
 
 
 @task
