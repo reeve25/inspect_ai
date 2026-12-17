@@ -83,6 +83,39 @@ async def test_openai_count_tokens_propagates_other_endpoint_errors() -> None:
             await model.count_tokens([ChatMessageUser(content="hello")])
 
 
+async def test_openai_count_tokens_omits_reasoning() -> None:
+    """The count endpoint rejects an effort the model does not support."""
+    requests: list[dict[str, Any]] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/v1/responses/input_tokens"
+        requests.append(json.loads(request.content))
+        return httpx2.Response(
+            200,
+            json={"object": "response.input_tokens", "input_tokens": 7},
+            request=request,
+        )
+
+    http_client = DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler))
+    async with get_model(
+        "openai/gpt-5.4-mini",
+        config=GenerateConfig(
+            reasoning_effort="minimal",
+            reasoning_mode="standard",
+            reasoning_summary="auto",
+        ),
+        api_key="test",
+        base_url="http://test/v1",
+        http_client=http_client,
+        responses_api=True,
+        memoize=False,
+    ) as model:
+        assert await model.count_tokens([ChatMessageUser(content="hello")]) == 7
+
+    assert len(requests) == 1
+    assert "reasoning" not in requests[0]
+
+
 @pytest.mark.parametrize("status_code", [404, 405])
 async def test_openai_compact_reports_unavailable_endpoint(
     status_code: int,

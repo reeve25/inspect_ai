@@ -640,7 +640,7 @@ class ModelAPI(abc.ABC):
         Args:
             input: Input to count tokens for.
             config: Optional generation config for provider-specific counting
-                (e.g., reasoning parameters that affect token allocation).
+                (e.g., `extra_headers` for the provider's counting endpoint).
         """
         if isinstance(input, str):
             return await self.count_text_tokens(input)
@@ -1610,7 +1610,7 @@ class Model:
         Args:
            input: Input to count tokens for.
            config: Optional generation config for provider-specific counting
-               (e.g., reasoning parameters that affect token allocation).
+               (e.g., `extra_headers` for the provider's counting endpoint).
         """
         if not isinstance(input, str):
             _validate_model_input_media(input)

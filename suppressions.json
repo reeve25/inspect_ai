@@ -749,16 +749,6 @@
       "undescribed": 3
     }
   },
-  "src/inspect_ai/model/_providers/openai.py": {
-    "type: ignore": {
-      "count": 1,
-      "undescribed": 1
-    },
-    "type: ignore[typeddict-unknown-key]": {
-      "count": 1,
-      "undescribed": 1
-    }
-  },
   "src/inspect_ai/model/_providers/providers.py": {
     "noqa:F401": {
       "count": 9,
