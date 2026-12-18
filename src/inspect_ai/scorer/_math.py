@@ -1297,11 +1297,25 @@ def _status_metadata(status: str) -> dict[str, str]:
 
 @scorer(metrics=[accuracy(), stderr()])
 def math(*, timeout: float = _DEFAULT_TIMEOUT_SECONDS) -> Scorer:
-    """Create a mathematical expression scorer.
+    r"""Create a mathematical expression scorer.
 
     Extracts a bounded final answer from model output, parses it without
     evaluating Python, and compares it to each target under bounded symbolic
     work. Raises a scoring error if none of the reference answers can be parsed.
+
+    When the extracted answer is treated as prose rather than as a number or
+    expression and does not match a target, other candidates from the output
+    are tried, including the last line, the last `$...$` math and the last
+    number anywhere in it. If one of them equals a target the sample is
+    scored correct and that candidate is recorded as the answer. For example,
+    `Answer: 41 (the other candidate, 42, fails the check).` is scored
+    correct against a target of `42`, with `42` recorded as the answer.
+
+    For strict scoring, prompt for a final answer that is only a number or
+    expression, in `\boxed{}` (the last box is used) or, when the output has
+    no `\boxed{}`, alone after `ANSWER:` on the last line. Other numbers in
+    the output are then ignored. An answer in words is not covered:
+    `ANSWER: no solution exists` is still prose and the fallback applies.
 
     Args:
         timeout: Active-work budget in seconds for each parsing phase (target
