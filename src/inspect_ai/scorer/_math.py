@@ -1314,8 +1314,10 @@ def math(*, timeout: float = _DEFAULT_TIMEOUT_SECONDS) -> Scorer:
     For strict scoring, prompt for a final answer that is only a number or
     expression, in `\boxed{}` (the last box is used) or, when the output has
     no `\boxed{}`, alone after `ANSWER:` on the last line. Other numbers in
-    the output are then ignored. An answer in words is not covered:
-    `ANSWER: no solution exists` is still prose and the fallback applies.
+    the output are then ignored, provided the answer parses as a number or
+    expression. An answer that does not is treated as prose and the fallback
+    applies: `ANSWER: no solution exists`, `\boxed{sin x cos x}` (no
+    backslashes) and an empty `\boxed{}` are examples.
 
     Args:
         timeout: Active-work budget in seconds for each parsing phase (target
