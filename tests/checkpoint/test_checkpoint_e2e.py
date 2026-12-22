@@ -187,12 +187,11 @@ def _run_interrupted_attempt(
             f"got returncode {proc.returncode}"
         )
     else:
-        # The child's exit code is not a useful signal here: inspect absorbs
-        # the interrupt rather than re-raising KeyboardInterrupt, so a
-        # SIGINTed eval() exits 0 and a SIGINTed eval_retry() exits 1 on an
-        # IndexError. What matters is that the run wound down gracefully —
-        # a *finalized* log with status "cancelled" (a hard kill never
-        # finalizes one).
+        # The child's exit code is not a useful signal here: a SIGINTed
+        # eval() absorbs the interrupt and exits 0, and a SIGINTed
+        # eval_retry() raises KeyboardInterrupt (exit code 130). What
+        # matters is that the run wound down gracefully — a *finalized*
+        # log with status "cancelled" (a hard kill never finalizes one).
         assert proc.returncode != -signal.SIGKILL, "child was hard-killed, not SIGINTed"
         status = read_eval_log(_latest_log(log_dir), header_only=True).status
         assert status == "cancelled", (
